@@ -39,6 +39,10 @@ export class SnowSystem {
   private readonly snowAlphaCtx: CanvasRenderingContext2D;
   private readonly snowAlphaImageData: ImageData;
   private readonly snowAlphaTex: THREE.CanvasTexture;
+  private readonly snowSurfaceCanvas: HTMLCanvasElement;
+  private readonly snowSurfaceTex: THREE.CanvasTexture;
+  private readonly snowRoughnessCanvas: HTMLCanvasElement;
+  private readonly snowRoughnessTex: THREE.CanvasTexture;
   private readonly groundCanvas: HTMLCanvasElement;
   private readonly groundTex: THREE.CanvasTexture;
   private currentMap: TownMap;
@@ -53,10 +57,10 @@ export class SnowSystem {
   private normalsDirty = false;
   private normalCooldown = 0;
 
-  private readonly colorFresh = new THREE.Color('#F3F8FC');
+  private readonly colorFresh = new THREE.Color('#F6FAFD');
   private readonly colorRidge = new THREE.Color('#FFFFFF');
-  private readonly colorSlush = new THREE.Color('#B5CCE0');
-  private readonly colorBank = new THREE.Color('#E8F1F8');
+  private readonly colorSlush = new THREE.Color('#8BA4BD');
+  private readonly colorBank = new THREE.Color('#FFFFFF');
   private readonly tmpColor = new THREE.Color();
   private readonly minimapBgCanvas: HTMLCanvasElement;
   private readonly minimapBgCtx: CanvasRenderingContext2D;
@@ -104,6 +108,25 @@ export class SnowSystem {
     this.snowAlphaTex.colorSpace = THREE.NoColorSpace;
     this.snowAlphaTex.anisotropy = Math.max(1, Math.min(4, maxAnisotropy));
 
+    // 2b. Build high-contrast natural snow surface albedo & roughness maps (road vs. bank)
+    this.snowSurfaceCanvas = document.createElement('canvas');
+    this.snowSurfaceCanvas.width = 1024;
+    this.snowSurfaceCanvas.height = 1024;
+    this.snowRoughnessCanvas = document.createElement('canvas');
+    this.snowRoughnessCanvas.width = 1024;
+    this.snowRoughnessCanvas.height = 1024;
+    this.drawSnowSurfaceCanvases(initialMap);
+
+    this.snowSurfaceTex = new THREE.CanvasTexture(this.snowSurfaceCanvas);
+    this.snowSurfaceTex.colorSpace = THREE.SRGBColorSpace;
+    this.snowSurfaceTex.anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
+    this.snowSurfaceTex.needsUpdate = true;
+
+    this.snowRoughnessTex = new THREE.CanvasTexture(this.snowRoughnessCanvas);
+    this.snowRoughnessTex.colorSpace = THREE.NoColorSpace;
+    this.snowRoughnessTex.anisotropy = Math.max(1, Math.min(4, maxAnisotropy));
+    this.snowRoughnessTex.needsUpdate = true;
+
     // 3. Displaced 3D snow blanket mesh
     this.snowGeo = new THREE.PlaneGeometry(TOWN_SIZE, TOWN_SIZE, MESH_SEGS, MESH_SEGS);
     this.snowGeo.rotateX(-Math.PI / 2);
@@ -115,15 +138,17 @@ export class SnowSystem {
 
     const snowMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
+      map: this.snowSurfaceTex,
+      roughnessMap: this.snowRoughnessTex,
       vertexColors: true,
       alphaMap: this.snowAlphaTex,
       transparent: true,
       alphaTest: 0.04,
       depthWrite: true,
-      roughness: 0.84,
+      roughness: 1.0,
       metalness: 0.02,
       bumpMap: snowBumpTex,
-      bumpScale: 0.035,
+      bumpScale: 0.032,
     });
 
     this.snowMesh = new THREE.Mesh(this.snowGeo, snowMat);
@@ -150,6 +175,9 @@ export class SnowSystem {
     this.currentMap = map;
     this.drawGroundCanvas(map);
     this.groundTex.needsUpdate = true;
+    this.drawSnowSurfaceCanvases(map);
+    this.snowSurfaceTex.needsUpdate = true;
+    this.snowRoughnessTex.needsUpdate = true;
     this.buildRoadMask(map);
     this.resetStorm(baseDepth);
   }
@@ -295,6 +323,318 @@ export class SnowSystem {
         }
       }
     }
+  }
+
+  /**
+   * Paints crisp, natural snow-surface albedo and roughness textures differentiating
+   * compacted plowable road snow (straights, curves, garage apron, plaza rings)
+   * from bright fluffy untouched snowbanks—readable in morning, sunset, night, and aurora.
+   */
+  private drawSnowSurfaceCanvases(map: TownMap): void {
+    const size = this.snowSurfaceCanvas.width;
+    const ctx = this.snowSurfaceCtx();
+    const rCtx = this.snowRoughnessCtx();
+
+    const toPx = (world: number) => ((world + TOWN_HALF_SIZE) / TOWN_SIZE) * size;
+    const scale = size / TOWN_SIZE;
+
+    // Seeded deterministic PRNG for wind drifts & road grit
+    let s = (map.seed ^ 0x5bd1e995) | 0;
+    const rand = () => {
+      s = (Math.imul(s, 1664525) + 1013904223) | 0;
+      return (s >>> 0) / 4294967296;
+    };
+
+    // 1. Bright untouched powder snowbank base
+    ctx.fillStyle = '#F3F8FD';
+    ctx.fillRect(0, 0, size, size);
+
+    // Matte powder roughness (~0.94 -> 240/255)
+    rCtx.fillStyle = 'rgb(240, 240, 240)';
+    rCtx.fillRect(0, 0, size, size);
+
+    // Soft organic wind-blown drift ripples on untouched snowbanks
+    for (let i = 0; i < 420; i++) {
+      const rx = rand() * size;
+      const ry = rand() * size;
+      const rw = 26 + rand() * 78;
+      const rh = 6 + rand() * 16;
+      const ang = (rand() - 0.5) * 0.35 + 0.18;
+      ctx.save();
+      ctx.translate(rx, ry);
+      ctx.rotate(ang);
+      ctx.fillStyle = i % 3 === 0 ? 'rgba(255, 255, 255, 0.42)' : 'rgba(216, 230, 244, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rw, rh, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const ga = map.garageApron;
+
+    // 2. Soft outer curb shadow halo beneath all roads, garage apron & plazas
+    // Drawn BEFORE fills so intersections merge cleanly without internal seam lines.
+    ctx.fillStyle = 'rgba(72, 98, 128, 0.16)';
+    for (const r of map.roads) {
+      ctx.fillRect(
+        toPx(r.cx - r.w / 2 - 0.65),
+        toPx(r.cz - r.d / 2 - 0.65),
+        (r.w + 1.3) * scale,
+        (r.d + 1.3) * scale,
+      );
+    }
+    ctx.fillRect(
+      toPx(ga.cx - ga.w * 0.5 - 0.65),
+      toPx(ga.cz - ga.d * 0.5 - 0.65),
+      (ga.w + 1.3) * scale,
+      (ga.d + 1.3) * scale,
+    );
+    for (const p of map.plazas) {
+      ctx.beginPath();
+      ctx.arc(toPx(p.x), toPx(p.z), (p.outerR + 0.68) * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Tight crisp recessed curb trough line right at the snowbank drop-off
+    ctx.fillStyle = 'rgba(42, 64, 92, 0.34)';
+    for (const r of map.roads) {
+      ctx.fillRect(
+        toPx(r.cx - r.w / 2 - 0.28),
+        toPx(r.cz - r.d / 2 - 0.28),
+        (r.w + 0.56) * scale,
+        (r.d + 0.56) * scale,
+      );
+    }
+    ctx.fillRect(
+      toPx(ga.cx - ga.w * 0.5 - 0.28),
+      toPx(ga.cz - ga.d * 0.5 - 0.28),
+      (ga.w + 0.56) * scale,
+      (ga.d + 0.56) * scale,
+    );
+    for (const p of map.plazas) {
+      ctx.beginPath();
+      ctx.arc(toPx(p.x), toPx(p.z), (p.outerR + 0.3) * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 3. Compacted slate-blue road snow fill (clear ~22% luminance step below powder banks)
+    ctx.fillStyle = '#B3C6D9';
+    rCtx.fillStyle = 'rgb(166, 166, 166)'; // ~0.65 roughness (damp packed snow)
+    for (const r of map.roads) {
+      const rx = toPx(r.cx - r.w / 2);
+      const rz = toPx(r.cz - r.d / 2);
+      const rw = r.w * scale;
+      const rd = r.d * scale;
+      ctx.fillRect(rx, rz, rw, rd);
+      rCtx.fillRect(rx, rz, rw, rd);
+    }
+
+    // Garage apron compacted snow (slightly deeper cool-slate tint + soft amber hint)
+    const gx = toPx(ga.cx - ga.w * 0.5);
+    const gz = toPx(ga.cz - ga.d * 0.5);
+    const gw = ga.w * scale;
+    const gd = ga.d * scale;
+    ctx.fillStyle = '#A1B3C4';
+    ctx.fillRect(gx, gz, gw, gd);
+    rCtx.fillStyle = 'rgb(156, 156, 156)'; // ~0.61 roughness
+    rCtx.fillRect(gx, gz, gw, gd);
+
+    // Subtle buried amber apron border & stripes
+    ctx.strokeStyle = 'rgba(226, 174, 68, 0.24)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(gx + 5, gz + 5, gw - 10, gd - 10);
+    ctx.fillStyle = 'rgba(226, 174, 68, 0.14)';
+    const stripes = Math.max(2, Math.floor(gd / 22));
+    for (let i = 0; i < stripes; i++) {
+      const yy = gz + 12 + i * ((gd - 24) / Math.max(1, stripes));
+      ctx.fillRect(gx + 14, yy, gw - 28, 3.5);
+    }
+
+    // Plaza ring compacted snow fill (cool stone-slate tint)
+    for (const p of map.plazas) {
+      const px = toPx(p.x);
+      const pz = toPx(p.z);
+      ctx.fillStyle = '#ACBFCE';
+      ctx.beginPath();
+      ctx.arc(px, pz, p.outerR * scale, 0, Math.PI * 2);
+      ctx.fill();
+
+      rCtx.fillStyle = 'rgb(162, 162, 162)'; // ~0.635 roughness
+      rCtx.beginPath();
+      rCtx.arc(px, pz, p.outerR * scale, 0, Math.PI * 2);
+      rCtx.fill();
+
+      // Subtle cobblestone ring pattern peeking beneath compacted plaza snow
+      for (let rad = p.innerR + 0.58; rad < p.outerR - 0.35; rad += 0.92) {
+        const count = Math.floor(rad * 7.2);
+        for (let i = 0; i < count; i++) {
+          const a = (i / count) * Math.PI * 2 + (Math.round(rad) % 2) * 0.12;
+          const sx = toPx(p.x + Math.cos(a) * rad);
+          const sz = toPx(p.z + Math.sin(a) * rad);
+          const isDark = (i + Math.round(rad)) % 2 === 0;
+          ctx.fillStyle = isDark ? 'rgba(72, 94, 118, 0.18)' : 'rgba(220, 232, 244, 0.16)';
+          ctx.beginPath();
+          ctx.arc(sx, sz, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Faint circular tire tracks around plaza ring
+      const midR = (p.innerR + p.outerR) * 0.5;
+      const trackSpan = Math.max(0.65, (p.outerR - p.innerR) * 0.18);
+      for (const offset of [-trackSpan, trackSpan]) {
+        const tr = (midR + offset) * scale;
+        ctx.strokeStyle = 'rgba(88, 112, 138, 0.24)';
+        ctx.lineWidth = 0.72 * scale;
+        ctx.beginPath();
+        ctx.arc(px, pz, tr, 0, Math.PI * 2);
+        ctx.stroke();
+
+        rCtx.strokeStyle = 'rgb(126, 126, 126)'; // ~0.49 roughness inside worn track
+        rCtx.lineWidth = 0.68 * scale;
+        rCtx.beginPath();
+        rCtx.arc(px, pz, tr, 0, Math.PI * 2);
+        rCtx.stroke();
+      }
+    }
+
+    // 4. Subtle dual tire-track ruts & compacted grit along all road segments
+    for (const r of map.roads) {
+      const rx = toPx(r.cx - r.w / 2);
+      const rz = toPx(r.cz - r.d / 2);
+      const rw = r.w * scale;
+      const rd = r.d * scale;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rx, rz, rw, rd);
+      ctx.clip();
+
+      rCtx.save();
+      rCtx.beginPath();
+      rCtx.rect(rx, rz, rw, rd);
+      rCtx.clip();
+
+      // Subtle mottled compaction texture inside road
+      const blotches = Math.max(18, Math.floor((r.w * r.d) * 0.22));
+      for (let i = 0; i < blotches; i++) {
+        const bx = rx + rand() * rw;
+        const bz = rz + rand() * rd;
+        const br = 8 + rand() * 20;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(92, 114, 138, 0.08)' : 'rgba(220, 232, 245, 0.08)';
+        ctx.beginPath();
+        ctx.ellipse(bx, bz, br, br * 0.6, rand() * Math.PI, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Fine dark road grit & salt flecks peeking through packed snow
+      const specks = Math.max(30, Math.floor((r.w * r.d) * 1.1));
+      ctx.fillStyle = 'rgba(54, 72, 92, 0.16)';
+      for (let i = 0; i < specks; i++) {
+        ctx.fillRect(rx + rand() * rw, rz + rand() * rd, 1.8, 1.8);
+      }
+
+      // Subtle brushed dual wheel ruts aligned with travel axis
+      const halfWidth = (r.dashedAxis === 'z' ? r.w : r.d) * 0.5;
+      const trackOffsets = halfWidth >= 3.2
+        ? [-halfWidth * 0.56, -halfWidth * 0.28, halfWidth * 0.28, halfWidth * 0.56]
+        : [-halfWidth * 0.36, halfWidth * 0.36];
+
+      for (const off of trackOffsets) {
+        if (r.dashedAxis === 'z') {
+          const tx = toPx(r.cx + off);
+          const pad = 0.35 * scale;
+          ctx.fillStyle = 'rgba(84, 108, 136, 0.22)';
+          ctx.fillRect(tx - 0.34 * scale, rz + pad, 0.68 * scale, rd - pad * 2);
+          ctx.fillStyle = 'rgba(224, 236, 248, 0.14)';
+          ctx.fillRect(tx + 0.34 * scale, rz + pad, 0.18 * scale, rd - pad * 2);
+
+          rCtx.fillStyle = 'rgb(126, 126, 126)'; // slicker compressed tire rut (~0.49)
+          rCtx.fillRect(tx - 0.32 * scale, rz + pad, 0.64 * scale, rd - pad * 2);
+        } else {
+          const tz = toPx(r.cz + off);
+          const pad = 0.35 * scale;
+          ctx.fillStyle = 'rgba(84, 108, 136, 0.22)';
+          ctx.fillRect(rx + pad, tz - 0.34 * scale, rw - pad * 2, 0.68 * scale);
+          ctx.fillStyle = 'rgba(224, 236, 248, 0.14)';
+          ctx.fillRect(rx + pad, tz + 0.34 * scale, rw - pad * 2, 0.18 * scale);
+
+          rCtx.fillStyle = 'rgb(126, 126, 126)';
+          rCtx.fillRect(rx + pad, tz - 0.32 * scale, rw - pad * 2, 0.64 * scale);
+        }
+      }
+
+      ctx.restore();
+      rCtx.restore();
+    }
+
+    // 5. Soft ghosted amber center lane dashes peeking thinly through road snow
+    ctx.strokeStyle = 'rgba(218, 168, 72, 0.26)';
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([10, 12]);
+    for (const r of map.roads) {
+      ctx.beginPath();
+      if (r.dashedAxis === 'z') {
+        ctx.moveTo(toPx(r.cx), toPx(r.cz - r.d * 0.46));
+        ctx.lineTo(toPx(r.cx), toPx(r.cz + r.d * 0.46));
+      } else {
+        ctx.moveTo(toPx(r.cx - r.w * 0.46), toPx(r.cz));
+        ctx.lineTo(toPx(r.cx + r.w * 0.46), toPx(r.cz));
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // 6. Faint crosswalk bar impressions at main plaza entrances
+    if (map.plazas.length > 0) {
+      const p0 = map.plazas[0];
+      ctx.fillStyle = 'rgba(236, 242, 248, 0.28)';
+      const off = p0.outerR + 1.0;
+      for (let i = -3; i <= 3; i++) {
+        if (Math.abs(p0.x - off) < TOWN_HALF_SIZE - 6.5) {
+          ctx.fillRect(toPx(p0.x - off), toPx(p0.z + i * 0.85 - 0.18), 8, 2.8);
+        }
+        if (Math.abs(p0.x + off) < TOWN_HALF_SIZE - 6.5) {
+          ctx.fillRect(toPx(p0.x + off - 0.5), toPx(p0.z + i * 0.85 - 0.18), 8, 2.8);
+        }
+        if (Math.abs(p0.z - off) < TOWN_HALF_SIZE - 6.5) {
+          ctx.fillRect(toPx(p0.x + i * 0.85 - 0.18), toPx(p0.z - off), 2.8, 8);
+        }
+        if (Math.abs(p0.z + off) < TOWN_HALF_SIZE - 6.5) {
+          ctx.fillRect(toPx(p0.x + i * 0.85 - 0.18), toPx(p0.z + off - 0.5), 2.8, 8);
+        }
+      }
+    }
+
+    // 7. Restore unplowable plaza center islands cleanly to bright powder snow + curb shadow ring
+    for (const p of map.plazas) {
+      const px = toPx(p.x);
+      const pz = toPx(p.z);
+
+      // Soft shadow where island bank meets the compacted plaza ring
+      ctx.fillStyle = 'rgba(42, 64, 92, 0.34)';
+      ctx.beginPath();
+      ctx.arc(px, pz, (p.innerR + 0.34) * scale, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#F3F8FD';
+      ctx.beginPath();
+      ctx.arc(px, pz, p.innerR * scale, 0, Math.PI * 2);
+      ctx.fill();
+
+      rCtx.fillStyle = 'rgb(240, 240, 240)'; // back to matte powder
+      rCtx.beginPath();
+      rCtx.arc(px, pz, p.innerR * scale, 0, Math.PI * 2);
+      rCtx.fill();
+    }
+  }
+
+  private snowSurfaceCtx(): CanvasRenderingContext2D {
+    return this.snowSurfaceCanvas.getContext('2d')!;
+  }
+
+  private snowRoughnessCtx(): CanvasRenderingContext2D {
+    return this.snowRoughnessCanvas.getContext('2d')!;
   }
 
   private buildRoadMask(map: TownMap): void {
@@ -626,8 +966,8 @@ export class SnowSystem {
         const isRoad = this.roadMask[idx] === 1;
 
         const yHeight = isRoad
-          ? Math.max(-0.02, depth * 0.24 + ridge * 0.32)
-          : 0.28 + Math.min(0.25, (depth - 0.9) * 0.35);
+          ? Math.max(-0.02, depth * 0.21 + ridge * 0.34)
+          : 0.3 + Math.min(0.25, (depth - 0.9) * 0.35);
 
         this.snowPosAttr.setY(vIdx, yHeight);
 
@@ -840,6 +1180,8 @@ export class SnowSystem {
     this.snowGeo.dispose();
     (this.snowMesh.material as THREE.Material).dispose();
     this.snowAlphaTex.dispose();
+    this.snowSurfaceTex.dispose();
+    this.snowRoughnessTex.dispose();
     this.groundTex.dispose();
   }
 }

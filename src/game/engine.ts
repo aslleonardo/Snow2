@@ -809,6 +809,7 @@ export class PinecrestGameEngine {
     window.addEventListener('keydown', this.handleKeyDown, { passive: false });
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
+    window.addEventListener('pagehide', this.handlePageHide);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
     this.lastTime = performance.now();
@@ -2532,8 +2533,12 @@ export class PinecrestGameEngine {
     if (this.mode === 'playing') {
       this.mode = 'paused';
       this.held.clear();
+      this.clearTouchInput();
+      this.audio.updateContinuous(false, 0, 0, 0, false);
     } else if (this.mode === 'paused') {
       this.mode = 'playing';
+      this.audio.resume();
+      this.radio.resume();
     } else if (this.mode === 'shop') {
       this.mode = 'playing';
     } else if (this.mode === 'quests') {
@@ -2551,6 +2556,8 @@ export class PinecrestGameEngine {
     this.held.clear();
     this.clearTouchInput();
     this.audio.updateContinuous(false, 0, 0, 0, false);
+    this.audio.resume();
+    this.radio.resume();
     this.persistSave(true);
     this.mode = 'title';
     this.emitSnapshot();
@@ -2937,15 +2944,35 @@ export class PinecrestGameEngine {
     this.forceRenderNext = true;
   };
 
+  private pauseForBackground(): void {
+    this.pausedByVisibility = true;
+    this.handleBlur();
+    this.clearTouchInput();
+    this.audio.updateContinuous(false, 0, 0, 0, false);
+    this.radio.suspend();
+    this.audio.suspend();
+    if (this.mode === 'playing') {
+      this.mode = 'paused';
+      this.persistSave(false);
+      this.emitSnapshot();
+    }
+  }
+
+  private readonly handlePageHide = () => {
+    this.pauseForBackground();
+  };
+
   private readonly handleVisibilityChange = () => {
     if (document.hidden) {
-      this.pausedByVisibility = true;
-      this.handleBlur();
-      this.audio.updateContinuous(false, 0, 0, 0, false);
+      this.pauseForBackground();
     } else if (this.pausedByVisibility) {
       this.pausedByVisibility = false;
       this.lastTime = performance.now();
       this.forceRenderNext = true;
+      if (this.mode !== 'paused') {
+        this.audio.resume();
+        this.radio.resume();
+      }
       this.scheduleNextFrame();
     }
   };
@@ -4197,6 +4224,7 @@ export class PinecrestGameEngine {
       Math.min(1, totalCleared * 0.4),
       driftIntensity,
       this.isTurboActive,
+      steerInput,
     );
 
     // Check Shift Complete / Time Attack Countdown & Medals / Zen endless mode
@@ -5961,6 +5989,7 @@ export class PinecrestGameEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
+    window.removeEventListener('pagehide', this.handlePageHide);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);

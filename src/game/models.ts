@@ -3240,4 +3240,354 @@ export function createStalledObstacleCarMesh(colorHex = '#B94E3E'): THREE.Group 
   return g;
 }
 
+export interface PlayerHomeCornerRig {
+  group: THREE.Group;
+  coffeeRing: THREE.Mesh;
+  mailRing: THREE.Mesh;
+  mailFlag: THREE.Mesh;
+  hearthRing: THREE.Mesh;
+  hearthGlow: THREE.Mesh;
+  doorRing: THREE.Mesh;
+  lanternMat: THREE.MeshStandardMaterial;
+}
+
+/**
+ * Builds the player's cozy Alpine Home Porch Corner with interactive morning/evening props:
+ * - Warm porch deck, roof awning, glowing lantern & welcome mat
+ * - Steaming morning coffee table
+ * - Village mailbox with hinged red flag (flips down when read)
+ * - Firewood rack & glowing hearth brazier
+ * - Front door return ring for evening rest
+ */
+export function createPlayerHomeCorner(): PlayerHomeCornerRig {
+  const group = new THREE.Group();
+  const woodMat = new THREE.MeshStandardMaterial({ color: '#7D5030', roughness: 0.85 });
+  const darkWoodMat = new THREE.MeshStandardMaterial({ color: '#4E311E', roughness: 0.88 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: '#2F4858', roughness: 0.72 });
+  const snowMat = new THREE.MeshStandardMaterial({ color: '#F2F7FC', roughness: 0.92 });
+  const metalMat = new THREE.MeshStandardMaterial({ color: '#394652', roughness: 0.45, metalness: 0.55 });
+  const lanternMat = new THREE.MeshStandardMaterial({
+    color: '#FFE6A8',
+    emissive: '#FFAA3B',
+    emissiveIntensity: 2.2,
+    roughness: 0.2,
+  });
+
+  // Compact wooden porch deck & front cabin facade (local -Z is back wall, +Z faces yard/street)
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.2, 2.8), woodMat);
+  deck.position.set(0, 0.1, 0);
+  deck.receiveShadow = true;
+  group.add(deck);
+
+  // Cozy cabin front wall & warm window
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.8, 0.35), new THREE.MeshStandardMaterial({ color: '#C89F72', roughness: 0.84 }));
+  wall.position.set(0, 1.5, -1.22);
+  wall.castShadow = true;
+  group.add(wall);
+
+  // Gabled porch awning roof with thick snow cap
+  const awning = new THREE.Mesh(new THREE.BoxGeometry(5.9, 0.22, 2.95), roofMat);
+  awning.position.set(0, 2.92, -0.02);
+  awning.rotation.x = 0.16;
+  group.add(awning);
+
+  const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(5.96, 0.14, 2.85), snowMat);
+  roofSnow.position.set(0, 3.06, -0.02);
+  roofSnow.rotation.x = 0.16;
+  group.add(roofSnow);
+
+  // Timber porch posts
+  for (const px of [-2.45, 2.45]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.65, 0.18), darkWoodMat);
+    post.position.set(px, 1.48, 1.16);
+    post.castShadow = true;
+    group.add(post);
+  }
+
+  // Front wooden door + warm welcome mat
+  const door = new THREE.Mesh(new THREE.BoxGeometry(1.05, 1.95, 0.12), darkWoodMat);
+  door.position.set(0, 1.18, -1.0);
+  group.add(door);
+
+  const mat = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.04, 0.72), new THREE.MeshStandardMaterial({ color: '#A84232', roughness: 0.94 }));
+  mat.position.set(0, 0.22, -0.42);
+  group.add(mat);
+
+  // Warm cabin windows on both sides of the door
+  const winMat = new THREE.MeshStandardMaterial({
+    color: '#FFE7B3',
+    emissive: '#FFAE42',
+    emissiveIntensity: 1.45,
+    roughness: 0.25,
+  });
+  for (const wx of [-1.62, 1.62]) {
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.72, 0.08), winMat);
+    win.position.set(wx, 1.65, -1.02);
+    group.add(win);
+  }
+
+  // Hanging porch lantern right above door
+  const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.34, 0.26), lanternMat);
+  lantern.position.set(0, 2.48, 0.78);
+  group.add(lantern);
+
+  // Small welcoming sign beam
+  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.32, 0.08), darkWoodMat);
+  signBoard.position.set(0, 2.74, 1.24);
+  group.add(signBoard);
+
+  // Helper ring generator for crisp interactive ground indicators
+  const makeSpotRing = (color: string, rInner = 0.62, rOuter = 0.84) => {
+    const m = new THREE.Mesh(
+      new THREE.RingGeometry(rInner, rOuter, 24),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.82,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.position.y = 0.24;
+    return m;
+  };
+
+  // 1. Morning Coffee Table (left porch corner)
+  const coffeeX = -1.65;
+  const coffeeZ = 0.45;
+  const tableTop = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.08, 14), woodMat);
+  tableTop.position.set(coffeeX, 0.78, coffeeZ);
+  group.add(tableTop);
+  const tableLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 0.56, 10), darkWoodMat);
+  tableLeg.position.set(coffeeX, 0.48, coffeeZ);
+  group.add(tableLeg);
+  const mug = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.095, 0.18, 12),
+    new THREE.MeshStandardMaterial({ color: '#F5EFE4', roughness: 0.3 }),
+  );
+  mug.position.set(coffeeX, 0.91, coffeeZ);
+  group.add(mug);
+  const coffeeRing = makeSpotRing('#FFD452', 0.56, 0.76);
+  coffeeRing.position.set(coffeeX, 0.24, coffeeZ);
+  group.add(coffeeRing);
+
+  // 2. Village Mailbox with animated red flag (front-right yard edge)
+  const mailX = 2.42;
+  const mailZ = 1.98;
+  const mailPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.92, 0.14), darkWoodMat);
+  mailPost.position.set(mailX, 0.46, mailZ);
+  group.add(mailPost);
+  const mailBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.36, 0.28, 0.54),
+    new THREE.MeshStandardMaterial({ color: '#3B5C7A', roughness: 0.42, metalness: 0.4 }),
+  );
+  mailBox.position.set(mailX, 0.98, mailZ);
+  group.add(mailBox);
+  const mailFlag = new THREE.Mesh(
+    new THREE.BoxGeometry(0.04, 0.28, 0.12),
+    new THREE.MeshStandardMaterial({ color: '#E0483E', roughness: 0.4 }),
+  );
+  mailFlag.position.set(mailX + 0.21, 1.12, mailZ + 0.08);
+  group.add(mailFlag);
+  const mailRing = makeSpotRing('#6CB4EE', 0.54, 0.74);
+  mailRing.position.set(mailX, 0.09, mailZ);
+  group.add(mailRing);
+
+  // 3. Firewood Rack & Warm Hearth Brazier (right porch corner)
+  const hearthX = 1.55;
+  const hearthZ = 0.45;
+  const brazier = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.3, 0.44, 12), metalMat);
+  brazier.position.set(hearthX, 0.42, hearthZ);
+  group.add(brazier);
+  const hearthGlow = new THREE.Mesh(
+    new THREE.SphereGeometry(0.24, 10, 8),
+    new THREE.MeshStandardMaterial({
+      color: '#FFB84D',
+      emissive: '#FF6B1A',
+      emissiveIntensity: 2.0,
+      roughness: 0.3,
+    }),
+  );
+  hearthGlow.scale.set(1.2, 0.55, 1.2);
+  hearthGlow.position.set(hearthX, 0.66, hearthZ);
+  group.add(hearthGlow);
+  const hearthRing = makeSpotRing('#FF8A38', 0.56, 0.76);
+  hearthRing.position.set(hearthX, 0.24, hearthZ);
+  group.add(hearthRing);
+
+  // 4. Door / Return Home Ring (center porch entrance)
+  const doorRing = makeSpotRing('#FFD452', 0.78, 1.06);
+  doorRing.position.set(0, 0.25, 0.25);
+  doorRing.visible = false;
+  group.add(doorRing);
+
+  return {
+    group,
+    coffeeRing,
+    mailRing,
+    mailFlag,
+    hearthRing,
+    hearthGlow,
+    doorRing,
+    lanternMat,
+  };
+}
+
+export interface CabinInteriorRig {
+  group: THREE.Group;
+  fireplaceGlow: THREE.Mesh;
+  firePointLight: THREE.PointLight;
+}
+
+export function createCabinInteriorRig(): CabinInteriorRig {
+  const group = new THREE.Group();
+
+  const woodWallMat = new THREE.MeshStandardMaterial({
+    color: '#654321',
+    roughness: 0.85,
+  });
+  const floorMat = new THREE.MeshStandardMaterial({
+    color: '#4a2f13',
+    roughness: 0.7,
+  });
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: '#555555',
+    roughness: 0.9,
+  });
+  const fabricMat = new THREE.MeshStandardMaterial({
+    color: '#3B6E8C',
+    roughness: 0.8,
+  });
+
+  const roomW = 6.0;
+  const roomD = 6.0;
+  const roomH = 3.2;
+
+  // Floor
+  const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(roomW, roomD), floorMat);
+  floorMesh.rotation.x = -Math.PI / 2;
+  floorMesh.position.set(0, 0, 0);
+  floorMesh.receiveShadow = true;
+  group.add(floorMesh);
+
+  // Rug
+  const rugMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.6, 3.2),
+    new THREE.MeshStandardMaterial({ color: '#8B2500', roughness: 0.9 })
+  );
+  rugMesh.rotation.x = -Math.PI / 2;
+  rugMesh.position.set(0, 0.01, 0.2);
+  group.add(rugMesh);
+
+  // Back Wall
+  const backWall = new THREE.Mesh(new THREE.PlaneGeometry(roomW, roomH), woodWallMat);
+  backWall.position.set(0, roomH / 2, -roomD / 2);
+  backWall.receiveShadow = true;
+  group.add(backWall);
+
+  // Left Wall
+  const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(roomD, roomH), woodWallMat);
+  leftWall.rotation.y = Math.PI / 2;
+  leftWall.position.set(-roomW / 2, roomH / 2, 0);
+  leftWall.receiveShadow = true;
+  group.add(leftWall);
+
+  // Right Wall
+  const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(roomD, roomH), woodWallMat);
+  rightWall.rotation.y = -Math.PI / 2;
+  rightWall.position.set(roomW / 2, roomH / 2, 0);
+  rightWall.receiveShadow = true;
+  group.add(rightWall);
+
+  // Ceiling
+  const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(roomW, roomD), woodWallMat);
+  ceiling.rotation.x = Math.PI / 2;
+  ceiling.position.set(0, roomH, 0);
+  group.add(ceiling);
+
+  // Fireplace
+  const fpX = -1.5;
+  const fpZ = -roomD / 2 + 0.5;
+  const fpGroup = new THREE.Group();
+  fpGroup.position.set(fpX, 0, fpZ);
+
+  const mantle = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.6, 0.9), stoneMat);
+  mantle.position.set(0, 0.8, 0);
+  mantle.castShadow = true;
+  fpGroup.add(mantle);
+
+  const firebox = new THREE.Mesh(
+    new THREE.BoxGeometry(1.0, 0.9, 0.6),
+    new THREE.MeshStandardMaterial({ color: '#111111', roughness: 1.0 })
+  );
+  firebox.position.set(0, 0.5, 0.1);
+  fpGroup.add(firebox);
+
+  const log1 = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.8, 8), woodWallMat);
+  log1.rotation.z = Math.PI / 2;
+  log1.position.set(0, 0.25, 0.1);
+  fpGroup.add(log1);
+
+  const fireplaceGlow = new THREE.Mesh(
+    new THREE.SphereGeometry(0.35, 12, 10),
+    new THREE.MeshStandardMaterial({
+      color: '#FF8800',
+      emissive: '#FF4400',
+      emissiveIntensity: 3.0,
+      roughness: 0.2,
+    })
+  );
+  fireplaceGlow.position.set(0, 0.45, 0.1);
+  fpGroup.add(fireplaceGlow);
+
+  const firePointLight = new THREE.PointLight('#FF7722', 2.4, 7.0);
+  firePointLight.position.set(fpX, 0.8, fpZ + 0.6);
+  group.add(firePointLight);
+
+  group.add(fpGroup);
+
+  // Armchair
+  const chairGroup = new THREE.Group();
+  chairGroup.position.set(-1.4, 0, 1.2);
+  chairGroup.rotation.y = Math.PI / 5;
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.5, 0.9), fabricMat);
+  seat.position.set(0, 0.25, 0);
+  chairGroup.add(seat);
+  const back = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.1, 0.3), fabricMat);
+  back.position.set(0, 0.8, -0.3);
+  chairGroup.add(back);
+  group.add(chairGroup);
+
+  // Bookshelf
+  const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.6, 2.2, 1.6), woodWallMat);
+  shelf.position.set(roomW / 2 - 0.4, 1.1, -1.0);
+  group.add(shelf);
+
+  // Coffee Table
+  const table = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.5, 0.8), woodWallMat);
+  table.position.set(0.6, 0.25, 0.6);
+  group.add(table);
+
+  // Mug
+  const mug = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.08, 0.07, 0.18, 12),
+    new THREE.MeshStandardMaterial({ color: '#F5F5DC', roughness: 0.4 })
+  );
+  mug.position.set(0.4, 0.59, 0.6);
+  group.add(mug);
+
+  // Ambient Warm Light for room
+  const roomLight = new THREE.PointLight('#FFEEDD', 1.2, 8.0);
+  roomLight.position.set(0, roomH - 0.5, 0);
+  group.add(roomLight);
+
+  return {
+    group,
+    fireplaceGlow,
+    firePointLight,
+  };
+}
+
+
 

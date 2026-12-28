@@ -147,6 +147,29 @@ export function SettingsModal({
           </div>
         </div>
 
+        {/* Graphics Quality Section */}
+        <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-[#223042] px-4 py-3 border border-white/10">
+          <div>
+            <span className="font-display font-bold text-sm text-[#F5EFE4] block">
+              {t(lang, 'graphicsQuality')}
+            </span>
+            <span className="text-[11px] text-[#9FC0DC]">
+              {settings.quality === 'high' ? 'Detail 3D maksimal & bayangan halus' : settings.quality === 'low' ? 'Performa ringan di HP' : 'Otomatis sesuai perangkat'}
+            </span>
+          </div>
+          <div className="w-44">
+            <Segmented<QualityMode>
+              value={settings.quality}
+              options={[
+                { id: 'auto', label: t(lang, 'auto') },
+                { id: 'low', label: t(lang, 'qualLow') },
+                { id: 'high', label: t(lang, 'qualHigh') },
+              ]}
+              onChange={(quality) => onUpdate({ quality })}
+            />
+          </div>
+        </div>
+
         {/* Audio Section */}
         <div className="mt-4 space-y-3 rounded-xl bg-[#223042] p-4 border border-white/10">
           <div className="flex items-center justify-between gap-2">

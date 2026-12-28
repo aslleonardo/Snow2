@@ -1,3 +1,5 @@
+import type { StoryDialogueCard, StoryHomeSpotInfo, StoryPerkId, StoryPhase } from './storyLife';
+
 export type GameMode =
   | 'title'
   | 'playing'
@@ -581,6 +583,10 @@ export interface SaveData {
   unlockedVehicles?: VehicleId[];
   accessoryId?: AccessoryId;
   unlockedAccessories?: AccessoryId[];
+  storyDay?: number;
+  storyWarmth?: number;
+  pendingMorningPerk?: StoryPerkId;
+  lastStoryNote?: string;
 }
 
 export const DEFAULT_SAVE: SaveData = {
@@ -644,6 +650,16 @@ export function loadSaveData(): SaveData {
         : ['amber'],
       muted: Boolean(parsed.muted),
       bestStars,
+      storyDay: Number.isFinite(parsed.storyDay) ? Math.max(1, Math.floor(parsed.storyDay!)) : 1,
+      storyWarmth: Number.isFinite(parsed.storyWarmth) ? Math.max(0, Math.floor(parsed.storyWarmth!)) : 0,
+      pendingMorningPerk:
+        parsed.pendingMorningPerk === 'turbo_boost' ||
+        parsed.pendingMorningPerk === 'tip_jar' ||
+        parsed.pendingMorningPerk === 'warm_engine' ||
+        parsed.pendingMorningPerk === 'neighbor_heart'
+          ? parsed.pendingMorningPerk
+          : 'none',
+      lastStoryNote: typeof parsed.lastStoryNote === 'string' ? parsed.lastStoryNote.slice(0, 180) : undefined,
     };
   } catch {
     return {
@@ -752,6 +768,8 @@ export interface ShiftSummary {
   salvagePct?: number;
   medal?: TimeAttackMedal;
   failed?: boolean;
+  storyNote?: string;
+  storyWarmth?: number;
   nextStormPreview: NextStormPreview | null;
 }
 
@@ -850,6 +868,7 @@ export interface HudSnapshot {
   accessoryId: AccessoryId;
   unlockedAccessories: AccessoryId[];
   activeRescues: number;
+  cabinActive?: boolean;
   rescuesCompleted: number;
   snowmenBumpedShift: number;
   bonfiresVisitedShift: number;
@@ -873,6 +892,14 @@ export interface HudSnapshot {
   totalCoinsEarned: number;
   bestComboCash: number;
   shiftSummary: ShiftSummary | null;
+  storyPhase?: StoryPhase;
+  storyDay?: number;
+  storyWarmth?: number;
+  storyDoneCount?: number;
+  storyTotalCount?: number;
+  storyHomeSpot?: StoryHomeSpotInfo | null;
+  storyDialogue?: StoryDialogueCard | null;
+  storyReadyToReturn?: boolean;
   popups: FloatingPopup[];
 }
 

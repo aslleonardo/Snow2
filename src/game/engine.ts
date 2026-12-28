@@ -22,6 +22,7 @@ import {
   createObjectiveBeaconPillar,
   createPineInstancedMeshes,
   createPlayerCharacter,
+  createPlayerHomeCorner,
   createRescueBeaconMesh,
   createSnowDriftMesh,
   createSnowmen,
@@ -31,14 +32,28 @@ import {
   createStreetLamps,
   createTowTargetMesh,
   createVillagerActor,
+  createCabinInteriorRig,
+  CabinInteriorRig,
   DeerRig,
   NpcCarVariant,
+  PlayerHomeCornerRig,
   PlayerRig,
   SnowmanActor,
   TruckRig,
   VillagerActor,
 } from './models';
 import { t } from './i18n';
+import {
+  getEveningHomeDialogue,
+  getMorningCoffeeDialogue,
+  getMorningHearthDialogue,
+  getMorningMailDialogue,
+  getPerkLabel,
+  StoryDialogueCard,
+  StoryHomeSpotInfo,
+  StoryPhase,
+  StorySpotKind,
+} from './storyLife';
 import {
   ACHIEVEMENT_DEFS,
   AchievementMetric,
@@ -437,6 +452,25 @@ export class PinecrestGameEngine {
   private shiftTriggered = false;
   private spotlessBonusAwarded = false;
   private shiftSummary: ShiftSummary | null = null;
+
+  // Story Life daily cycle state (integrated into 'shift' mode)
+  private homeRig: PlayerHomeCornerRig | null = null;
+  private cabinRig: CabinInteriorRig | null = null;
+  private homeBeacon: THREE.Group | null = null;
+  private homeAnchor = { x: -16, z: -6, rotY: 0 };
+  private storyPhase: StoryPhase = 'work';
+  private cabinActive = false;
+  private storyCoffeeDone = false;
+  private storyMailDone = false;
+  private storyHearthDone = false;
+  private storyEveningDone = false;
+  private storyPorchAwarded = false;
+  private storyHomeSpot: StoryHomeSpotInfo | null = null;
+  private storyDialogue: StoryDialogueCard | null = null;
+  private storyLastNote = '';
+  private storyReadyToReturn = false;
+  private storyMorningStartX = 0;
+  private storyMorningStartZ = 0;
 
   // Vehicle physics state
   private truckX = -12;
@@ -1052,6 +1086,9 @@ export class PinecrestGameEngine {
       }
     });
 
+    // Player's cozy Alpine Home Porch Corner (integrated Story Life hub)
+    this.buildPlayerHomeCorner(map);
+
     // Trees, lamps, fences, cheeky snowmen, bonfires & festival pine tree
     const pines = createPineInstancedMeshes(map.trees);
     this.freezeStaticGroup(pines);
@@ -1170,6 +1207,7 @@ export class PinecrestGameEngine {
       b.visited = false;
       b.cooldown = 0;
     });
+    this.resetStoryDayState();
     this.snowfallGeo.setDrawRange(0, this.getEffectiveSnowfallCount(level));
 
     // Rebuild bells on generated roads
@@ -1662,6 +1700,9 @@ export class PinecrestGameEngine {
     this.audio.unlock();
     if (this.mode === 'title') {
       this.mode = 'playing';
+      if (this.playMode === 'shift') {
+        this.beginMorningHomePhase();
+      }
       this.emitSnapshot();
     } else if (
       this.mode === 'paused' ||
@@ -1792,6 +1833,9 @@ export class PinecrestGameEngine {
     this.audio.unlock();
     this.setupStorm(this.save.stormLevel, true, false);
     this.mode = 'playing';
+    if (this.playMode === 'shift') {
+      this.beginMorningHomePhase();
+    }
     this.held.clear();
     this.emitSnapshot();
   }
@@ -2091,6 +2135,20 @@ export class PinecrestGameEngine {
       this.audio.playComboTick(4);
       this.vibrate(14);
       this.spawnPopup(t(lang, 'parkedTruck'), this.truckX, 2.8, this.truckZ, '#FFD452', 'sm');
+      if (this.playMode === 'shift' && this.storyPhase === 'morning_home') {
+        this.storyPhase = 'commute';
+        this.storyHomeSpot = null;
+        this.storyMorningStartX = this.truckX;
+        this.storyMorningStartZ = this.truckZ;
+        this.spawnPopup(
+          lang === 'en' ? 'Heading out to work!' : 'Berangkat kerja!',
+          this.truckX,
+          3.3,
+          this.truckZ,
+          '#FFD452',
+          'md',
+        );
+      }
     }
     this.nearestScanTimer = 0;
     this.emitSnapshot();
@@ -2760,14 +2818,19 @@ export class PinecrestGameEngine {
       nextMode: 'playing',
     }).then(() => {
       if (!this.disposed) {
-        this.spawnPopup(
-          `Storm ${this.save.stormLevel} · ${this.currentMap.archetypeLabel}!`,
-          this.truckX,
-          3.0,
-          this.truckZ,
-          '#FFE184',
-          'lg',
-        );
+        if (this.playMode === 'shift') {
+          this.beginMorningHomePhase();
+          this.emitSnapshot();
+        } else {
+          this.spawnPopup(
+            `Storm ${this.save.stormLevel} · ${this.currentMap.archetypeLabel}!`,
+            this.truckX,
+            3.0,
+            this.truckZ,
+            '#FFE184',
+            'lg',
+          );
+        }
       }
     });
   }
@@ -2886,6 +2949,11 @@ export class PinecrestGameEngine {
       return;
     }
     if ((code === 'KeyE' || (code === 'Space' && this.onFoot)) && this.mode === 'playing') {
+      if (this.storyDialogue) return;
+      if (this.storyHomeSpot) {
+        this.interactStorySpot();
+        return;
+      }
       if (this.onFoot) {
         this.shovelSnowManual();
         return;
@@ -3491,12 +3559,54 @@ export class PinecrestGameEngine {
     } else {
       animateObjectiveCap(this.snowObjectiveMarker, 3.6);
     }
+
+    // Animate player's Story Life home porch lantern, hearth embers & ground rings
+    if (this.homeRig) {
+      const pulse = 0.55 + Math.sin(this.elapsed * 4.2) * 0.25;
+      const isShift = this.playMode === 'shift' && showPlayMarkers;
+      this.homeRig.lanternMat.emissiveIntensity =
+        this.storyPhase === 'evening_home' ? 2.8 + pulse * 0.8 : 1.7 + pulse * 0.4;
+      this.homeRig.hearthGlow.scale.set(
+        1.15 + Math.sin(this.elapsed * 7.1) * 0.1,
+        0.5 + Math.cos(this.elapsed * 6.3) * 0.08,
+        1.15 + Math.sin(this.elapsed * 5.7) * 0.1,
+      );
+      this.homeRig.mailFlag.rotation.x = this.storyMailDone ? -Math.PI * 0.48 : 0;
+
+      const showMorning = isShift && this.storyPhase === 'morning_home';
+      const showEvening = isShift && this.storyPhase === 'evening_home';
+      this.homeRig.coffeeRing.visible = showMorning && !this.storyCoffeeDone;
+      this.homeRig.mailRing.visible = showMorning && !this.storyMailDone;
+      this.homeRig.hearthRing.visible = showMorning && !this.storyHearthDone;
+      this.homeRig.doorRing.visible = showEvening && !this.storyEveningDone;
+      (this.homeRig.coffeeRing.material as THREE.MeshBasicMaterial).opacity = 0.48 + pulse * 0.36;
+      (this.homeRig.mailRing.material as THREE.MeshBasicMaterial).opacity = 0.48 + pulse * 0.36;
+      (this.homeRig.hearthRing.material as THREE.MeshBasicMaterial).opacity = 0.48 + pulse * 0.36;
+      (this.homeRig.doorRing.material as THREE.MeshBasicMaterial).opacity = 0.52 + pulse * 0.4;
+    }
+    if (this.homeBeacon) {
+      const showBeacon =
+        this.playMode === 'shift' &&
+        showPlayMarkers &&
+        this.storyPhase === 'evening_home' &&
+        !this.storyEveningDone;
+      this.homeBeacon.visible = showBeacon;
+      if (showBeacon) {
+        animateObjectiveCap(this.homeBeacon, 4.2);
+      }
+    }
   }
 
   private stepGameplay(dt: number): void {
+    // Pause simulation cleanly while a Story Life dialogue card is open
+    if (this.storyDialogue) {
+      this.updateStoryHomeSpot();
+      return;
+    }
     this.shiftTime += dt;
     if (this.onFoot) {
       this.stepOnFoot(dt);
+      this.updateStoryHomeSpot();
       return;
     }
     const u = this.save.upgrades;
@@ -4264,26 +4374,59 @@ export class PinecrestGameEngine {
         this.emitSnapshot();
       }
     } else if (this.playMode === 'shift' || this.playMode === 'season') {
+      // Transition commute -> work seamlessly once truck rolls out from home/spawn
+      if (this.playMode === 'shift' && this.storyPhase === 'commute') {
+        const traveled = Math.hypot(this.truckX - this.storyMorningStartX, this.truckZ - this.storyMorningStartZ);
+        if (traveled >= 6.5 || pct >= 1.5) {
+          this.storyPhase = 'work';
+          const day = this.getCurrentStoryDay();
+          this.spawnPopup(
+            this.settings.language === 'en' ? `Shift Started · Day ${day}` : `Selamat Bekerja · Hari ${day}`,
+            this.truckX,
+            3.2,
+            this.truckZ,
+            '#4EA876',
+            'md',
+          );
+          this.emitSnapshot();
+        }
+      }
+
       if (!this.shiftTriggered && pct >= storm.targetPct) {
         this.shiftTriggered = true;
         this.bankCombo();
-        const shiftBonus = Math.round(95 * storm.coinMultiplier);
-        this.recordQuestProgress('shiftsCleared', 1);
-        this.recordAchievement('shiftsCleared', 1);
         this.audio.playShiftComplete();
         this.burstParticles(this.truckX, 2.0, this.truckZ, 30, 'gold', 6.5);
-        this.onLeaderboardSubmit?.({
-          bestCombo: this.save.bestCombo,
-          bestComboCash: this.save.bestComboCash,
-          timeAttackSec: null,
-          medal: null,
-          stormLevel: storm.level,
-          vehicleId: this.fleet.vehicleId,
-        });
-        this.shiftSummary = this.finalizeShiftSummary(this.playMode, storm, pct, shiftBonus, undefined, false);
-        this.mode = 'shiftComplete';
-        this.held.clear();
-        this.emitSnapshot();
+        if (this.playMode === 'shift') {
+          // Enter Return Home evening phase instead of cutting abruptly!
+          this.storyPhase = 'evening_home';
+          this.storyReadyToReturn = true;
+          this.spawnPopup(
+            this.settings.language === 'en' ? 'Target met! Head back home!' : 'Target tercapai! Pulang ke rumah!',
+            this.truckX,
+            3.4,
+            this.truckZ,
+            '#FFD452',
+            'lg',
+          );
+          this.emitSnapshot();
+        } else {
+          const shiftBonus = Math.round(95 * storm.coinMultiplier);
+          this.recordQuestProgress('shiftsCleared', 1);
+          this.recordAchievement('shiftsCleared', 1);
+          this.onLeaderboardSubmit?.({
+            bestCombo: this.save.bestCombo,
+            bestComboCash: this.save.bestComboCash,
+            timeAttackSec: null,
+            medal: null,
+            stormLevel: storm.level,
+            vehicleId: this.fleet.vehicleId,
+          });
+          this.shiftSummary = this.finalizeShiftSummary(this.playMode, storm, pct, shiftBonus, undefined, false);
+          this.mode = 'shiftComplete';
+          this.held.clear();
+          this.emitSnapshot();
+        }
       } else if (this.shiftTriggered && !this.spotlessBonusAwarded && pct >= 98.5) {
         this.spotlessBonusAwarded = true;
         const bonus = Math.round(90 * storm.coinMultiplier);
@@ -4301,6 +4444,7 @@ export class PinecrestGameEngine {
     }
 
     // Periodic multi-target persistent objective markers (never vanish on-screen or off-screen!)
+    this.updateStoryHomeSpot();
     this.updateObjectiveMarkers(dt, pct);
   }
 
@@ -4777,8 +4921,400 @@ export class PinecrestGameEngine {
       salvagePct,
       medal,
       failed,
+      storyNote: this.storyLastNote || this.save.lastStoryNote,
+      storyWarmth: this.save.storyWarmth ?? 0,
       nextStormPreview,
     };
+  }
+
+  private getCurrentStoryDay(): number {
+    return Math.max(1, this.save.storyDay ?? this.save.stormLevel);
+  }
+
+  private resetStoryDayState(): void {
+    this.storyPhase = 'work';
+    this.storyCoffeeDone = false;
+    this.storyMailDone = false;
+    this.storyHearthDone = false;
+    this.storyEveningDone = false;
+    this.storyPorchAwarded = false;
+    this.storyHomeSpot = null;
+    this.storyDialogue = null;
+    this.storyReadyToReturn = false;
+    this.storyLastNote = '';
+  }
+
+  private buildPlayerHomeCorner(map: TownMap): void {
+    // Pick a clean unobstructed snow spot close to garagePad / truckSpawn
+    const gp = map.garagePad;
+    const sp = map.truckSpawn;
+    const limit = ROAD_BOUND_LIMIT - 4.5;
+    let bestX = gp.x + 8.5;
+    let bestZ = gp.z - 2.5;
+    let found = false;
+
+    for (const dist of [7.2, 8.8, 10.6, 12.6, 14.5]) {
+      if (found) break;
+      for (let i = 0; i < 16; i++) {
+        const ang = (i / 16) * Math.PI * 2;
+        const cx = gp.x + Math.cos(ang) * dist;
+        const cz = gp.z + Math.sin(ang) * dist;
+        if (Math.abs(cx) > limit || Math.abs(cz) > limit) continue;
+        if (map.getRoadSurfaceAt(cx, cz) !== 'snow') continue;
+        if (map.buildings.some((b) => Math.hypot(cx - b.x, cz - b.z) < 6.4)) continue;
+        if (Math.hypot(cx - sp.x, cz - sp.z) < 4.6) continue;
+        if (map.trees.some((tr) => Math.hypot(cx - tr.x, cz - tr.z) < 2.8)) continue;
+        bestX = cx;
+        bestZ = cz;
+        found = true;
+        break;
+      }
+    }
+
+    const rotY = Math.atan2(sp.x - bestX, sp.z - bestZ);
+    this.homeAnchor = { x: bestX, z: bestZ, rotY };
+
+    const rig = createPlayerHomeCorner();
+    rig.group.position.set(bestX, 0, bestZ);
+    rig.group.rotation.y = rotY;
+    this.townGroup.add(rig.group);
+    this.homeRig = rig;
+
+    const cabin = createCabinInteriorRig();
+    // Position cabin interior safely underground below home anchor
+    cabin.group.position.set(bestX, -22, bestZ);
+    this.townGroup.add(cabin.group);
+    this.cabinRig = cabin;
+
+    const beacon = createObjectiveBeaconPillar('#FFD452', 7.5);
+    beacon.position.set(bestX, 0, bestZ);
+    beacon.visible = false;
+    this.townGroup.add(beacon);
+    this.homeBeacon = beacon;
+  }
+
+  private homeLocalToWorld(lx: number, lz: number): { x: number; z: number } {
+    const cos = Math.cos(this.homeAnchor.rotY);
+    const sin = Math.sin(this.homeAnchor.rotY);
+    return {
+      x: this.homeAnchor.x + lx * cos + lz * sin,
+      z: this.homeAnchor.z - lx * sin + lz * cos,
+    };
+  }
+
+  private beginMorningHomePhase(): void {
+    this.storyPhase = 'morning_home';
+    this.cabinActive = false;
+    if (this.cabinRig) {
+      this.cabinRig.group.position.set(this.homeAnchor.x, -22, this.homeAnchor.z);
+    }
+    this.storyCoffeeDone = false;
+    this.storyMailDone = false;
+    this.storyHearthDone = false;
+    this.storyEveningDone = false;
+    this.storyPorchAwarded = false;
+    this.storyDialogue = null;
+    this.storyHomeSpot = null;
+    this.storyReadyToReturn = false;
+
+    // Apply carry-over morning perk chosen the night before
+    const perk = this.save.pendingMorningPerk ?? 'none';
+    if (perk !== 'none') {
+      const lang = this.settings.language;
+      if (perk === 'turbo_boost') this.turbo = Math.min(100, this.turbo + 25);
+      else if (perk === 'tip_jar') this.grantCoins(25, true);
+      else if (perk === 'warm_engine') this.truckFuel = 100;
+      else if (perk === 'neighbor_heart') {
+        this.save.storyWarmth = (this.save.storyWarmth ?? 0) + 1;
+      }
+      this.save.pendingMorningPerk = 'none';
+      this.persistSave(false);
+      const label = getPerkLabel(perk, lang);
+      if (label) {
+        this.spawnPopup(label, this.homeAnchor.x, 3.6, this.homeAnchor.z, '#4EA876', 'md');
+      }
+    }
+
+    // Spawn player standing warmly on foot right in front of their porch
+    const front = this.homeLocalToWorld(0, 2.25);
+    this.onFoot = true;
+    this.playerX = front.x;
+    this.playerZ = front.z;
+    this.playerHeading = this.homeAnchor.rotY;
+    this.playerVelX = 0;
+    this.playerVelZ = 0;
+    this.playerWalkPhase = 0;
+    this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
+    this.playerRig.root.rotation.y = this.playerHeading;
+    this.playerRig.root.visible = true;
+    this.parkedTruckMarker.position.set(this.truckX, 0, this.truckZ);
+    this.parkedTruckMarker.visible = true;
+    this.storyMorningStartX = this.truckX;
+    this.storyMorningStartZ = this.truckZ;
+    this.updateStoryHomeSpot();
+  }
+
+  private updateStoryHomeSpot(): void {
+    if (this.playMode !== 'shift' || this.mode !== 'playing' || !this.homeRig) {
+      if (this.storyHomeSpot !== null) {
+        this.storyHomeSpot = null;
+      }
+      return;
+    }
+
+    const lang = this.settings.language;
+    const ax = this.onFoot ? this.playerX : this.truckX;
+    const az = this.onFoot ? this.playerZ : this.truckZ;
+
+    // Optional porch-shoveling delight bonus when clearing right outside home
+    if (
+      this.onFoot &&
+      this.storyPhase === 'morning_home' &&
+      !this.storyPorchAwarded &&
+      Math.hypot(this.playerX - this.homeAnchor.x, this.playerZ - this.homeAnchor.z) < 4.5 &&
+      this.onFootShovelSwing > 0.5
+    ) {
+      this.storyPorchAwarded = true;
+      this.save.storyWarmth = (this.save.storyWarmth ?? 0) + 1;
+      this.grantCoins(12, true);
+      this.persistSave(false);
+      this.spawnPopup(
+        lang === 'en' ? 'Porch cleared! +$12' : 'Teras bersih! +$12',
+        this.homeAnchor.x,
+        3.2,
+        this.homeAnchor.z,
+        '#4EA876',
+        'md',
+      );
+    }
+
+    let nextSpot: StoryHomeSpotInfo | null = null;
+    if (this.storyPhase === 'morning_home' && this.onFoot) {
+      const candidates: { kind: StorySpotKind; lx: number; lz: number; done: boolean; label: string; r: number }[] = [
+        {
+          kind: 'coffee',
+          lx: -1.65,
+          lz: 0.45,
+          done: this.storyCoffeeDone,
+          label: lang === 'en' ? 'Morning Coffee' : 'Kopi Pagi',
+          r: 2.35,
+        },
+        {
+          kind: 'mail',
+          lx: 2.42,
+          lz: 1.98,
+          done: this.storyMailDone,
+          label: lang === 'en' ? 'Read Mail' : 'Baca Surat',
+          r: 2.3,
+        },
+        {
+          kind: 'hearth',
+          lx: 1.55,
+          lz: 0.45,
+          done: this.storyHearthDone,
+          label: lang === 'en' ? 'Hearth & Radio' : 'Tungku & Radio',
+          r: 2.35,
+        },
+      ];
+      let bestDist = Infinity;
+      for (const c of candidates) {
+        if (c.done) continue;
+        const w = this.homeLocalToWorld(c.lx, c.lz);
+        const d = Math.hypot(ax - w.x, az - w.z);
+        if (d <= c.r && d < bestDist) {
+          bestDist = d;
+          nextSpot = { kind: c.kind, label: c.label, done: false };
+        }
+      }
+    } else if (
+      (this.storyPhase === 'morning_home' && !this.storyCoffeeDone) ||
+      (this.storyPhase === 'evening_home' && !this.storyEveningDone)
+    ) {
+      const porchDist = Math.hypot(ax - this.homeAnchor.x, az - this.homeAnchor.z);
+      if (porchDist <= (this.onFoot ? 3.4 : 6.0)) {
+        nextSpot = {
+          kind: 'door',
+          label: this.cabinActive
+            ? (lang === 'en' ? 'Step Outside to Porch' : 'Keluar ke Teras')
+            : (lang === 'en' ? 'Enter Cozy Cabin' : 'Masuk ke Dalam Rumah'),
+          done: false,
+        };
+      }
+    }
+
+    const changed =
+      (nextSpot?.kind ?? null) !== (this.storyHomeSpot?.kind ?? null) ||
+      (nextSpot?.label ?? '') !== (this.storyHomeSpot?.label ?? '');
+    this.storyHomeSpot = nextSpot;
+    if (changed) {
+      this.emitSnapshot();
+    }
+  }
+
+  public interactStorySpot(): void {
+    if (this.mode !== 'playing' || !this.storyHomeSpot || this.storyDialogue) return;
+    this.audio.unlock();
+    const lang = this.settings.language;
+    const day = this.getCurrentStoryDay();
+    const storm = getStormConfig(this.save.stormLevel, this.settings.difficulty);
+    const kind = this.storyHomeSpot.kind;
+
+    if (kind === 'coffee') {
+      this.storyDialogue = getMorningCoffeeDialogue(day, lang);
+    } else if (kind === 'mail') {
+      this.storyDialogue = getMorningMailDialogue(day, lang);
+    } else if (kind === 'hearth') {
+      this.storyDialogue = getMorningHearthDialogue(day, storm.name, lang);
+    } else if (kind === 'door') {
+      if (!this.cabinActive) {
+        // Step inside the 3D cabin interior!
+        this.cabinActive = true;
+        if (this.cabinRig) {
+          // Bring cabin interior up to player view height
+          this.cabinRig.group.position.set(this.homeAnchor.x, 0, this.homeAnchor.z);
+        }
+        this.playerX = this.homeAnchor.x;
+        this.playerZ = this.homeAnchor.z - 1.8;
+        this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
+        this.spawnPopup(
+          lang === 'en' ? 'Entered cozy cabin interior' : 'Masuk ke dalam kabin hangat',
+          this.playerX,
+          2.6,
+          this.playerZ,
+          '#FFD452',
+          'md',
+        );
+        this.emitSnapshot();
+        return;
+      } else {
+        // Step outside back to porch
+        this.cabinActive = false;
+        if (this.cabinRig) {
+          this.cabinRig.group.position.set(this.homeAnchor.x, -22, this.homeAnchor.z);
+        }
+        const front = this.homeLocalToWorld(0, 2.25);
+        this.playerX = front.x;
+        this.playerZ = front.z;
+        this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
+        if (this.storyPhase === 'evening_home') {
+          this.storyDialogue = getEveningHomeDialogue(
+            {
+              day,
+              clearedPct: this.snowSystem.getClearedPct(),
+              rescuesDone: this.shiftRescuesDone,
+              obstaclesDone: this.shiftObstaclesDone,
+              warmth: this.save.storyWarmth ?? 0,
+            },
+            lang,
+          );
+        }
+      }
+    }
+    this.held.clear();
+    this.audio.playComboTick(3);
+    this.emitSnapshot();
+  }
+
+  public chooseStoryOption(choiceId: string): void {
+    const dlg = this.storyDialogue;
+    if (!dlg) return;
+    const choice = dlg.choices.find((c) => c.id === choiceId) ?? dlg.choices[0];
+    const eff = choice.effect;
+    const lang = this.settings.language;
+
+    if (eff.coins) this.grantCoins(eff.coins, true);
+    if (eff.turbo) this.turbo = Math.min(100, this.turbo + eff.turbo);
+    if (eff.fuel) this.truckFuel = Math.min(100, this.truckFuel + eff.fuel);
+    if (eff.condition) this.truckCondition = Math.min(100, this.truckCondition + eff.condition);
+    if (eff.warmth) this.save.storyWarmth = (this.save.storyWarmth ?? 0) + eff.warmth;
+    if (eff.nextMorningPerk) this.save.pendingMorningPerk = eff.nextMorningPerk;
+
+    const note = lang === 'en' ? eff.noteEn : eff.noteId;
+    this.storyLastNote = note;
+    this.save.lastStoryNote = note;
+
+    if (dlg.spot === 'coffee') this.storyCoffeeDone = true;
+    else if (dlg.spot === 'mail') this.storyMailDone = true;
+    else if (dlg.spot === 'hearth') this.storyHearthDone = true;
+    else if (dlg.spot === 'door') this.storyEveningDone = true;
+
+    this.storyDialogue = null;
+    this.storyHomeSpot = null;
+    this.persistSave(false);
+    this.audio.playBellPickup();
+    this.burstParticles(this.onFoot ? this.playerX : this.truckX, 2.0, this.onFoot ? this.playerZ : this.truckZ, 12, 'gold', 3.4);
+
+    if (dlg.spot === 'door' || this.cabinActive) {
+      this.cabinActive = false;
+      if (this.cabinRig) {
+        this.cabinRig.group.position.set(this.homeAnchor.x, -22, this.homeAnchor.z);
+      }
+      // Advance story day for tomorrow and complete shift warmly
+      this.save.storyDay = this.getCurrentStoryDay() + 1;
+      this.persistSave(true);
+      this.completeShiftFromStory();
+      return;
+    }
+
+    this.spawnPopup(choice.badge, this.playerX, 2.8, this.playerZ, '#FFD452', 'md');
+    this.emitSnapshot();
+  }
+
+  public skipMorningHome(): void {
+    if (this.playMode !== 'shift' || this.storyPhase !== 'morning_home') return;
+    this.audio.unlock();
+    this.storyDialogue = null;
+    this.storyHomeSpot = null;
+    if (this.onFoot) {
+      this.onFoot = false;
+      this.playerRig.root.visible = false;
+      this.parkedTruckMarker.visible = false;
+      this.nearTruck = false;
+    }
+    this.storyPhase = 'commute';
+    this.storyMorningStartX = this.truckX;
+    this.storyMorningStartZ = this.truckZ;
+    this.audio.playComboTick(4);
+    this.spawnPopup(
+      this.settings.language === 'en' ? 'Heading out to work!' : 'Berangkat kerja!',
+      this.truckX,
+      3.1,
+      this.truckZ,
+      '#FFD452',
+      'md',
+    );
+    this.emitSnapshot();
+  }
+
+  public finishShiftNow(): void {
+    if (this.playMode !== 'shift' || !this.storyReadyToReturn) return;
+    this.storyDialogue = null;
+    this.storyHomeSpot = null;
+    this.save.storyDay = this.getCurrentStoryDay() + 1;
+    this.persistSave(true);
+    this.completeShiftFromStory();
+  }
+
+  private completeShiftFromStory(): void {
+    const storm = getStormConfig(this.save.stormLevel, this.settings.difficulty);
+    const pct = this.snowSystem.getClearedPct();
+    const shiftBonus = Math.round(95 * storm.coinMultiplier);
+    this.recordQuestProgress('shiftsCleared', 1);
+    this.recordAchievement('shiftsCleared', 1);
+    this.audio.playShiftComplete();
+    this.onLeaderboardSubmit?.({
+      bestCombo: this.save.bestCombo,
+      bestComboCash: this.save.bestComboCash,
+      timeAttackSec: null,
+      medal: null,
+      stormLevel: storm.level,
+      vehicleId: this.fleet.vehicleId,
+    });
+    this.shiftSummary = this.finalizeShiftSummary(this.playMode, storm, pct, shiftBonus, undefined, false);
+    this.storyReadyToReturn = false;
+    this.mode = 'shiftComplete';
+    this.held.clear();
+    this.emitSnapshot();
   }
 
   private clampToWorldObstacles(x: number, z: number, radius: number): { x: number; z: number } {
@@ -4844,6 +5380,11 @@ export class PinecrestGameEngine {
       // Always include every active objective (never drop when on-screen!)
       arrows.push({ kind, angleDeg, distanceM: distM, label, offscreen });
     };
+
+    // 0. Return Home beacon (highest priority when shift target is cleared!)
+    if (this.playMode === 'shift' && this.storyPhase === 'evening_home' && !this.storyEveningDone) {
+      projectArrow('fuel', this.homeAnchor.x, this.homeAnchor.z, lang === 'en' ? 'Home' : 'Rumah');
+    }
 
     // 1. Active Tow / Delivery Job (highest priority)
     if (this.towJob && this.towJob.active && this.towJob.hitched) {
@@ -5234,6 +5775,11 @@ export class PinecrestGameEngine {
     else if (this.settings.timeOfDayMode === 'sunset') p = 0.38;
     else if (this.settings.timeOfDayMode === 'night') p = 0.70;
     else if (this.settings.timeOfDayMode === 'aurora') p = 0.95;
+    else if (this.playMode === 'shift' && this.mode === 'playing') {
+      // Gently cue dawn/morning at home and warm golden dusk when returning home
+      if (this.storyPhase === 'morning_home') p = 0.04;
+      else if (this.storyPhase === 'evening_home') p = 0.50;
+    }
     const theme = this.currentMap.theme;
     // Keyframes: 0 morning (theme), 0.42 golden dusk, 0.74 blue night, 1.0 aurora night
     let label = 'Pagi';
@@ -5977,6 +6523,18 @@ export class PinecrestGameEngine {
       totalCoinsEarned: this.save.totalCoinsEarned,
       bestComboCash: this.save.bestComboCash,
       shiftSummary: this.shiftSummary,
+      storyPhase: this.playMode === 'shift' ? this.storyPhase : undefined,
+      storyDay: this.getCurrentStoryDay(),
+      storyWarmth: this.save.storyWarmth ?? 0,
+      storyDoneCount:
+        (this.storyCoffeeDone ? 1 : 0) +
+        (this.storyMailDone ? 1 : 0) +
+        (this.storyHearthDone ? 1 : 0),
+      storyTotalCount: 3,
+      storyHomeSpot: this.storyHomeSpot,
+      storyDialogue: this.storyDialogue,
+      storyReadyToReturn: this.storyReadyToReturn,
+      cabinActive: this.cabinActive,
       popups: projectedPopups,
     });
   }

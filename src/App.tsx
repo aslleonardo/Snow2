@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { Check, Eye, EyeOff, Home, Maximize2, Minus, RotateCw, Star, X } from 'lucide-react';
+import { Check, Coffee, Eye, EyeOff, Flame, Heart, Home, Mail, Maximize2, Minus, RotateCw, Star, X } from 'lucide-react';
 import { AccountModal, SyncStatus } from './components/AccountModal';
 import { AchievementsModal } from './components/AchievementsModal';
 import { HudOverlay } from './components/HudOverlay';
@@ -12,8 +12,10 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuestsModal } from './components/QuestsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ShopModal } from './components/ShopModal';
+import { StoryDialogueModal } from './components/StoryDialogueModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
+import { getStoryPhaseLabel } from './game/storyLife';
 import { auth, googleProvider } from './firebase';
 import {
   buildCloudPayload,
@@ -780,9 +782,79 @@ export default function App() {
         />
       )}
 
+      {/* Story Life Daily Phase Strip (only in Shift mode, discreet & zero-clutter) */}
+      {hud.mode === 'playing' && hud.playMode === 'shift' && hud.storyPhase && !hud.storyDialogue && (
+        <div className="pointer-events-none fixed top-2 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 sm:gap-2 rounded-xl bg-[rgba(18,28,40,0.88)] border border-[#FFD452]/30 px-2.5 py-1 text-[10px] sm:text-xs font-display font-bold text-[#F5EFE4] shadow-md max-w-[92vw]">
+          <span className="truncate text-[#FFD452]">
+            {getStoryPhaseLabel(hud.storyPhase, hud.storyDay ?? hud.stormLevel, lang)}
+          </span>
+          {hud.storyPhase === 'morning_home' && (
+            <>
+              <span className="text-white/25">·</span>
+              <span className="text-[#C8DDF0] tabular-nums shrink-0">
+                {hud.storyDoneCount ?? 0}/{hud.storyTotalCount ?? 3}
+              </span>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.skipMorningHome()}
+                className="pointer-events-auto ml-1 rounded-lg bg-[#E6A93B]/25 hover:bg-[#E6A93B]/40 border border-[#FFD452]/40 px-2 py-0.5 text-[10px] font-bold text-[#FFF3D1] transition-colors shrink-0"
+              >
+                {lang === 'en' ? 'Head Out' : 'Berangkat'}
+              </button>
+            </>
+          )}
+          {hud.storyPhase === 'evening_home' && hud.storyReadyToReturn && (
+            <button
+              type="button"
+              onClick={() => engineRef.current?.finishShiftNow()}
+              className="pointer-events-auto ml-1 rounded-lg bg-[#4EA876]/30 hover:bg-[#4EA876]/45 border border-[#68D391]/45 px-2 py-0.5 text-[10px] font-bold text-[#E6FFEF] transition-colors shrink-0"
+            >
+              {lang === 'en' ? 'Finish Now' : 'Selesai Cepat'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Contextual interactive home hotspot button (morning porch / evening door) */}
+      {hud.mode === 'playing' && hud.storyHomeSpot && !hud.storyDialogue && (() => {
+        const SpotIcon =
+          hud.storyHomeSpot.kind === 'coffee'
+            ? Coffee
+            : hud.storyHomeSpot.kind === 'mail'
+              ? Mail
+              : hud.storyHomeSpot.kind === 'hearth'
+                ? Flame
+                : Home;
+        return (
+          <div className="fixed bottom-24 sm:bottom-20 left-1/2 -translate-x-1/2 z-30">
+            <button
+              type="button"
+              onClick={() => engineRef.current?.interactStorySpot()}
+              className="flex items-center gap-2 rounded-2xl bg-[#E6A93B] hover:bg-[#F0B84B] text-[#1A1308] font-display font-extrabold text-xs sm:text-sm px-4 py-2.5 shadow-[0_8px_28px_rgba(230,169,59,0.5)] border-2 border-[#FFF3D1]/70 transition-transform active:scale-95"
+            >
+              <SpotIcon className="w-4 h-4 shrink-0" />
+              <span>{hud.storyHomeSpot.label}</span>
+              <span className="hidden sm:inline-block rounded bg-black/15 px-1.5 py-0.5 text-[10px] font-bold">
+                E
+              </span>
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* Cozy Story Life Dialogue Modal */}
+      {hud.mode === 'playing' && hud.storyDialogue && (
+        <StoryDialogueModal
+          dialogue={hud.storyDialogue}
+          warmth={hud.storyWarmth ?? 0}
+          language={lang}
+          onChoose={(choiceId) => engineRef.current?.chooseStoryOption(choiceId)}
+        />
+      )}
+
       {/* Mobile Multi-Touch Controls (adaptive Drive D-pad / Walk 360° analog modes) */}
       <TouchControls
-        visible={hud.mode === 'playing' && touchEnabled && !showAccount && !showNewGame && !loadingState.active}
+        visible={hud.mode === 'playing' && touchEnabled && !hud.storyDialogue && !showAccount && !showNewGame && !loadingState.active}
         turboActive={hud.isTurboActive}
         driftActive={hud.isDrifting}
         onFoot={hud.onFoot}
@@ -1108,6 +1180,19 @@ export default function App() {
 
                   {s.failed && (
                     <p className="text-xs text-[#9FC0DC] mt-1">{t(lang, 'failedHint')}</p>
+                  )}
+
+                  {/* Cozy Story Life Journal Recap */}
+                  {!s.failed && s.storyNote && (
+                    <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-[#E6A93B]/10 border border-[#FFD452]/25 px-3 py-1.5 text-left">
+                      <p className="text-[11px] text-[#F5EFE4]/90 leading-snug line-clamp-2">
+                        {s.storyNote}
+                      </p>
+                      <span className="flex items-center gap-1 shrink-0 rounded-lg bg-[#E6A93B]/20 px-2 py-0.5 text-[10px] font-bold text-[#FFD452] tabular-nums">
+                        <Heart className="w-3 h-3 fill-[#FFD452]" />
+                        {s.storyWarmth ?? 0}
+                      </span>
+                    </div>
                   )}
 
                   {/* 3-Criteria Mastery Checklist */}
